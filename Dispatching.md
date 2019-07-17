@@ -1,17 +1,31 @@
-_Dispatching_ is the process of taking a matched route/rule and calling its handler. Meraki supports two methods of dispatching: the first, is designed to be used in middleware runners; the second, is designed to be used by a library/framework/user who wants complete control over the dispatching process.
+_Dispatching_ is the process of taking a matched route/rule and invoking its handler. Meraki supports two methods of dispatching: the first, is designed to be used in middleware runners; the second, is designed to be used by a library/framework/user who wants complete control over the dispatching process.
 
 ## Middleware-Controlled Dispatching
 
-In this context, the dispatcher will create its own error responses (404 and 405) with the correct headers set (Allow) and with a default message body provided. You will need to provide your own response/stream factories.
+If the result of a match is successful, then the middleware will call the route/rule handler that matched. However, if the method could not be matched, the dispatcher will throw a `MethodNotMatched` exception. In the case of 404s, the dispatcher will just delegate to the next middleware/request-handler in the stack.
 
 ```php
 // other routing code here
 
 $middleware = [
-    new Meraki\Route\Dispatcher($matcher, $responseFactory, $streamFactory)
+    // anonymous class to handle 405s,
+    new class() implements Psr\Http\Server\MiddlewareInterface {
+	public function process(ServerRequest $request, RequestHandler $handler): Response {
+	    try {
+		return $handler->handle($request);
+	    } catch (Meraki\Route\Exception\MethodNotMatched $e) {
+		return new Zend\Diactoros\Response\TextResponse($e->getMessage(), 405, [
+                    'Allow' => implode(',', $e->getAllowedMethods())
+                ]);
+	    }
+	}
+    },
+
+    new Meraki\Route\Dispatcher($matcher)
 ];
 
-$runner = new Middleware\Runner($middleware);
+$defaultHandler = new PageNotFoundHandler();   // Meraki delagates 404s to this handler.
+$runner = new Middleware\Runner($middleware, $defaultHandler);
 $response = $runner->run($request);
 
 // emit response...
@@ -24,14 +38,15 @@ When handling the dispatching process manually, you can just catch the appropria
 ```php
 // other routing code here
 
-$dispatcher = new Meraki\Route\Dispatcher($matcher);
+$matchResult = $matcher->match($incomingRequest);
 $response = null;
 
 try {
-    $response = $dispatcher->dispatch($request);
+    $response = Meraki\Route\Dispatcher::dispatch($matchResult);
 } catch (Meraki\Route\Exception\MethodNotMatched $e) {
-    $response = new Zend\Diactoros\Response\TextResponse($e->getMessage(), $e->getCode());
-    $response = $response->withHeader('Allow', implode(',', $e->getAllowedMethods());
+    $response = new Zend\Diactoros\Response\TextResponse($e->getMessage(), $e->getCode(), [
+        'Allow' => implode(',', $e->getAllowedMethods())
+    ]);
 } catch (Meraki\Route\Exception\RequestTargetNotMatched $e) {
     $response = new Zend\Diactoros\Response\TextResponse($e->getMessage(), $e->getCode());
 } finally {
